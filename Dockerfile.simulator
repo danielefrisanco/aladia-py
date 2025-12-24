@@ -1,0 +1,14 @@
+FROM python:3.9-slim
+
+# Install postgres dependencies
+RUN apt-get update && apt-get install -y libpq-dev gcc && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install python library
+RUN pip install --no-cache-dir psycopg2-binary
+
+COPY simulator.py .
+
+# Use environment variables for flexibility
+CMD ["python", "-u", "simulator.py"]
