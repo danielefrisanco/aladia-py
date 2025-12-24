@@ -18,6 +18,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - aladia-network
 
   zookeeper:
     image: confluentinc/cp-zookeeper:7.3.0
@@ -28,6 +30,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - aladia-network
 
   kafka:
     image: confluentinc/cp-kafka:7.3.0
@@ -45,6 +49,8 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    networks:
+      - aladia-network
       
   debezium:
     image: debezium/connect:2.4
@@ -62,6 +68,8 @@ services:
       - STATUS_STORAGE_TOPIC=my_connect_statuses
       - CONNECT_REST_ADVERTISED_HOST_NAME=localhost
       - CONNECT_REST_PORT=8083
+    networks:
+      - aladia-network
 
   warehouse-db:
     image: postgres:15
@@ -72,6 +80,8 @@ services:
       - POSTGRES_USER=${WAREHOUSE_USER:-admin}
       - POSTGRES_PASSWORD=${WAREHOUSE_PASSWORD:-admin_pass}
       - POSTGRES_DB=${WAREHOUSE_DB:-warehouse_db}
+    networks:
+      - aladia-network
 
   simulator:
     build:
@@ -85,5 +95,23 @@ services:
       - SOURCE_DB_USER=${SOURCE_DB_USER:-aladia_user}
       - SOURCE_DB_PASSWORD=${SOURCE_DB_PASSWORD:-aladia_pass}
       - SOURCE_DB_NAME=${SOURCE_DB_NAME:-source_db}
-      - SOURCE_DB_HOST=source-db # Internal Docker DNS
+      - SOURCE_DB_HOST=source-db
     restart: always
+    networks:
+      - aladia-network
+
+  debezium-setup:
+    image: curlimages/curl:latest
+    container_name: aladia-debezium-setup
+    volumes:
+      - ./register-connector.sh:/register-connector.sh
+    entrypoint: ["/bin/sh", "/register-connector.sh"]
+    depends_on:
+      - debezium
+    networks:
+      - aladia-network
+    restart: on-failure
+
+networks:
+  aladia-network:
+    driver: bridge
