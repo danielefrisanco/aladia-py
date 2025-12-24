@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.class
+venv/
+.env
+.pytest_cache/
+
+# Data & Pipeline
+checkpoints/
+warehouse_data/
+*.db
+*.log
+
+# IDEs
+.vscode/
+.idea/
+
+# Docker
+.docker/
+
+
+.env
