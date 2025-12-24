@@ -112,6 +112,24 @@ services:
       - aladia-network
     restart: on-failure
 
+  transformer-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.transformer
+    container_name: aladia-transformer
+    depends_on:
+      - kafka
+      - warehouse-db
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - WAREHOUSE_DB_HOST=warehouse-db
+      - WAREHOUSE_DB_USER=${WAREHOUSE_USER:-admin}
+      - WAREHOUSE_DB_PASSWORD=${WAREHOUSE_PASSWORD:-admin_pass}
+      - WAREHOUSE_DB_NAME=${WAREHOUSE_DB:-warehouse_db}
+    networks:
+      - aladia-network
+    restart: always
+
 networks:
   aladia-network:
     driver: bridge
