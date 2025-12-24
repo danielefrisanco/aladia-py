@@ -126,6 +126,7 @@ services:
       - WAREHOUSE_DB_USER=${WAREHOUSE_USER:-admin}
       - WAREHOUSE_DB_PASSWORD=${WAREHOUSE_PASSWORD:-admin_pass}
       - WAREHOUSE_DB_NAME=${WAREHOUSE_DB:-warehouse_db}
+      - PYTHONUNBUFFERED=1
     networks:
       - aladia-network
     restart: always
