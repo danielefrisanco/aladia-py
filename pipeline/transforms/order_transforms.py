@@ -1,35 +1,42 @@
 import base64
-from decimal import Decimal
+import struct
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import col, when, upper, udf
+from pyspark.sql.types import DoubleType
+from pyspark.sql.functions import col, upper, current_timestamp
 
-def transform_order(raw_payload):
-    """
-    Takes the 'after' block from Debezium and returns a cleaned version.
-    Handles Debezium's Base64 encoded Decimal values.
-    """
-    total_raw = raw_payload.get('total_amount', '0')
-    
+def decode_base64_to_price(b64_str):
+    """Decodes Debezium base64 strings to float prices (cents to dollars)."""
     try:
-        # 1. Decode Base64 string to bytes
-        decoded_bytes = base64.b64decode(total_raw)
-        
-        # 2. Convert bytes to integer (Postgres Decimals are signed, big-endian)
-        integer_value = int.from_bytes(decoded_bytes, byteorder='big', signed=True)
-        
-        # 3. Apply the scale (Postgres Numeric usually has a scale of 2 for money)
-        total = Decimal(integer_value) / Decimal(100)
+        if not b64_str: return 0.0
+        # Decode base64 to bytes
+        decoded_bytes = base64.b64decode(b64_str)
+        # Handle padding to ensure 4 bytes for 'I' (unsigned int)
+        padding = b'\x00' * (4 - len(decoded_bytes))
+        # Unpack as Big Endian integer
+        cents = struct.unpack('>I', padding + decoded_bytes)[0]
+        return float(cents) / 100.0
     except Exception:
-        try:
-            # Fallback for plain strings/numbers
-            total = Decimal(str(total_raw))
-        except:
-            total = Decimal('0.00')
-    
-    transformed = {
-        "order_id": raw_payload.get('id'),
-        "customer_id": raw_payload.get('customer_id'),
-        "total_amount": float(total),
-        "tax_amount": float(round(total * Decimal('0.15'), 2)),
-        "status": str(raw_payload.get('status', 'UNKNOWN')).upper(),
-        "is_high_value": total > 400
-    }
-    return transformed
+        return 0.0
+
+# Register as a Spark UDF
+decode_price_udf = udf(decode_base64_to_price, DoubleType())
+
+def transform_order_data(df: DataFrame) -> DataFrame:
+    return df \
+        .filter(col("id").isNotNull()) \
+        .withColumnRenamed("id", "order_id") \
+        .withColumn("status", upper(col("status"))) \
+        .withColumn("total_amount", decode_price_udf(col("total_amount"))) \
+        .withColumn("tax_amount", col("total_amount") * 0.15) \
+        .withColumn("is_high_value", col("total_amount") >= 500.00) \
+        .withColumn("processed_at", current_timestamp()) \
+        .select(
+            "order_id", 
+            "customer_id",
+            "total_amount", 
+            "tax_amount", 
+            "status", 
+            "is_high_value", 
+            "processed_at"
+        )

@@ -1,37 +1,41 @@
 import pytest
-from pipeline.transforms.order_transforms import transform_order
+from pipeline.transforms.order_transforms import transform_order_data
 
-def test_transform_order_standard_conversion():
+def test_transform_order_standard_conversion(spark_session):
     """Test 130.26 (13026 -> 0x32E2) -> Base64: MuI="""
-    raw_payload = {
-        "id": 1,
-        "customer_id": 101,
-        "total_amount": "MuI=", 
-        "status": "pending"
-    }
-    result = transform_order(raw_payload)
+    data = [(1, 101, "MuI=", "pending")]
+    schema = ["id", "customer_id", "total_amount", "status"]
+    df = spark_session.createDataFrame(data, schema)
+    
+    result = transform_order_data(df).collect()[0]
+    
+    assert "order_id" in result 
+    assert result["order_id"] == 1
     assert result["total_amount"] == 130.26
-    assert result["tax_amount"] == 19.54
+    assert result["tax_amount"] == 19.539  # 15% of 130.26 is ~19.539
     assert result["status"] == "PENDING"
+    assert result["is_high_value"] is False
 
-def test_transform_order_high_value():
+def test_transform_order_high_value(spark_session):
     """Test 500.00 (50000 -> 0x00C350) -> Base64: AMNQ"""
-    raw_payload = {
-        "id": 2,
-        "customer_id": 102,
-        "total_amount": "AMNQ", 
-        "status": "shipped"
-    }
-    result = transform_order(raw_payload)
+    data = [(2, 102, "AMNQ", "shipped")]
+    schema = ["id", "customer_id", "total_amount", "status"]
+    df = spark_session.createDataFrame(data, schema)
+    
+    result = transform_order_data(df).collect()[0]
+    
     assert result["total_amount"] == 500.00
     assert result["is_high_value"] is True
+    assert result["status"] == "SHIPPED"
 
-def test_transform_order_resilience():
-    """Test fallback to plain string parsing."""
-    raw_payload = {
-        "id": 3,
-        "total_amount": "150.00",
-        "status": "completed"
-    }
-    result = transform_order(raw_payload)
-    assert result["total_amount"] == 150.00
+def test_transform_order_resilience(spark_session):
+    """Test that the pipeline handles nulls gracefully."""
+    # Arrange: ID is missing (should be filtered out)
+    data = [(None, 103, "AMNQ", "completed")]
+    schema = ["id", "customer_id", "total_amount", "status"]
+    df = spark_session.createDataFrame(data, schema)
+    
+    results = transform_order_data(df).collect()
+    
+    # Assert: Should return an empty list because of the .filter(col("id").isNotNull())
+    assert len(results) == 0

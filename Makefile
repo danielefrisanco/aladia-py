@@ -19,3 +19,7 @@ logs:
 # Get a shell inside the transformer (great for debugging)
 shell:
 	docker compose exec transformer-service /bin/bash
+
+clean:
+	find . -type d -name "__pycache__" -exec rm -rf {} +
+	find . -type d -name ".pytest_cache" -exec rm -rf {} +

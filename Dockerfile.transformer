@@ -1,23 +1,23 @@
-FROM python:3.11-slim
+# Use the official Apache Spark image (built on Ubuntu/Debian)
+FROM apache/spark:3.5.0
 
-# Install system dependencies for confluent-kafka and psycopg2
-RUN apt-get update && apt-get install -y \
-    libpq-dev \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
+USER root
 
+# Install Python dependencies and PostgreSQL driver support
+# We use 'pip' which is included in the Spark image
+RUN pip install --no-cache-dir pyspark==3.5.0 psycopg2-binary
+
+# Create app directory
 WORKDIR /app
 
-# Copy requirements and install
-# We will create this file in the next step
-COPY requirements.transformer.txt .
-RUN pip install --no-cache-dir -r requirements.transformer.txt
+# Copy all files into the container
+COPY . .
 
-# Copy the pipeline code
-COPY pipeline/ ./pipeline/
+# Ensure the app directory is in the python path
+ENV PYTHONPATH=/app
 
-# Set Python path so it can find the transforms module
-ENV PYTHONPATH=/app/pipeline
+# Spark needs to be able to write to its own work directory
+RUN chmod -R 777 /app
 
-# Run the transformer
-CMD ["python", "pipeline/transformer.py"]
+# The command to run the transformer
+CMD ["python3", "pipeline/transformer.py"]

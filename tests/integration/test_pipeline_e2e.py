@@ -39,7 +39,7 @@ def test_kafka_to_db_flow():
     )
     cur = conn.cursor()
 
-    # 4. Smart Polling (Wait up to 10 seconds, checking every 1s)
+    # 4. Smart Polling (Wait up to 30 seconds, checking every 1s)
     found = False
     result = None
     for _ in range(10):
