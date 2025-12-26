@@ -134,6 +134,21 @@ After starting you can check the processed data
 docker exec -it warehouse-db psql -U admin -d warehouse_db -c "SELECT * FROM processed_orders ORDER BY processed_at DESC LIMIT 5;"
 ```
 
+## Bonus: Demo & Observability
+
+### 1. Data Warehouse Demo
+To see the results of the pipeline in a human-readable format, run the demo script. It performs analytical queries on the final warehouse:
+```bash
+make demo
+```
+### 2. Component Observability (Logging)
+Each component is configured with distinct logging to demonstrate health and safety:
+
+CDC/Kafka: Monitor Debezium events via` docker logs -f debezium`.
+
+Transformation: The Spark transformer logs micro-batch progress, checkpointing status, and UDF execution via make logs.
+
+Fail-Safety: The pipeline is resilient to temporary sink failures; if the warehouse becomes unreachable, Spark will retry and recover from the last known offset using the persistent checkpoints.
 ## Test
 ----
 

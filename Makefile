@@ -23,3 +23,6 @@ shell:
 clean:
 	find . -type d -name "__pycache__" -exec rm -rf {} +
 	find . -type d -name ".pytest_cache" -exec rm -rf {} +
+
+demo:
+	docker exec -it aladia-transformer python3 demo_queries.py
