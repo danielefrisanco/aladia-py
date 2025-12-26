@@ -1,9 +1,47 @@
 import json
 import os
 import time
+import psycopg2
 from confluent_kafka import Consumer
 from transforms.order_transforms import transform_order
 
+
+def save_to_warehouse(data):
+    """Inserts or updates processed data in the warehouse database."""
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            host=os.getenv('WAREHOUSE_DB_HOST'),
+            database=os.getenv('WAREHOUSE_DB_NAME'),
+            user=os.getenv('WAREHOUSE_DB_USER'),
+            password=os.getenv('WAREHOUSE_DB_PASSWORD')
+        )
+        cur = conn.cursor()
+        
+        upsert_query = """
+        INSERT INTO processed_orders (order_id, customer_id, total_amount, tax_amount, status, is_high_value)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (order_id) DO UPDATE SET
+            status = EXCLUDED.status,
+            total_amount = EXCLUDED.total_amount,
+            tax_amount = EXCLUDED.tax_amount,
+            is_high_value = EXCLUDED.is_high_value,
+            processed_at = CURRENT_TIMESTAMP;
+        """
+        
+        cur.execute(upsert_query, (
+            data['order_id'], data['customer_id'], data['total_amount'], 
+            data['tax_amount'], data['status'], data['is_high_value']
+        ))
+        
+        conn.commit()
+        cur.close()
+    except Exception as e:
+        print(f"Database Error: {e}")
+    finally:
+        if conn:
+            conn.close()
+            
 def run_consumer():
     conf = {
         'bootstrap.servers': os.getenv('KAFKA_BOOTSTRAP_SERVERS'),
@@ -44,9 +82,10 @@ def run_consumer():
               if after_data:
                   # Transform it!
                   processed_data = transform_order(after_data)
+                  # INSERT this into warehouse-db
+                  save_to_warehouse(processed_data)
                   print(f"Processed Order {processed_data['order_id']} | Total: ${processed_data['total_amount']}")
                   
-                  # TODO: INSERT this into warehouse-db
           except json.JSONDecodeError as e:
               print(f"Failed to decode message: {e}")
           except Exception as e:
