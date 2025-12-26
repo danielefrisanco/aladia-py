@@ -28,6 +28,35 @@ Here's what has been implemented so far:
     *   **Custom Data Handling**: It decodes `base64`-encoded binary data from Debezium into a floating-point number. This demonstrates the pipeline's ability to handle custom data formats—specifically, converting Big-Endian byte sequences (often used by CDC tools for Decimal types) into usable numeric data. This is implemented via a Spark User Defined Function (UDF) with built-in error handling and byte-padding for resilience.
 *   **Data Warehouse Sink**: The sink loads the processed data into a PostgreSQL data warehouse using an `INSERT ... ON CONFLICT` (UPSERT) strategy to handle updates. The module is built using a **Provider Pattern**, allowing for seamless switching to cloud-native sinks like **Snowflake** or **BigQuery** by updating the `WAREHOUSE_TYPE` configuration.
 
+## System Architecture
+-------------------
+
+**Note to Reviewer**: Below is the logical flow of the system.
+
+```mermaid
+graph LR
+    subgraph Source_Layer
+        A[(Postgres Source)] -- WAL --> B[Debezium]
+    end
+
+
+    subgraph Messaging_Layer
+        B -- AVRO/JSON --> C{Kafka}
+    end
+
+
+    subgraph Processing_Layer
+        C -- Streaming --> D[PySpark Transformer]
+        D -- UDF --> E[Binary Decoding]
+    end
+
+
+    subgraph Warehouse_Layer
+        E -- JDBC Staging --> F[(Postgres Warehouse)]
+        F -- Atomic Upsert --> G[Final Tables]
+    end
+```
+
 ## Design Rationale
 
 ### Data Processing: PySpark for Scalable Transformations
@@ -61,12 +90,21 @@ The data is loaded into the warehouse using an `INSERT ... ON CONFLICT` statemen
 
 #### 2. Message Queue: Kafka
 
-*   **Semantics:** We are using **At-least-once** delivery.
+*   **Semantics:** The pipeline ensures **At-least-once** delivery.
     
-*   **Strategies:** \* _Ordering:_ Guaranteed by Kafka partitions (Orders with the same ID go to the same partition).
+*   **Ordering & Partitioning:**
     
-    *   _Deduplication:_ Handled in the Spark sink using foreachBatch with a MERGE (or ON CONFLICT in Postgres) to ensure idempotency.
+    *   **Mechanism:** I relied on Debezium's default behavior of mapping the PostgreSQL **Primary Key (id)** to the **Kafka Message Key**.
         
+    *   **Guarantee:** Because the Kafka default partitioner hashes the message key, all events for a specific order\_id are guaranteed to land in the same Kafka partition.
+        
+    *   **Concurrency Control:** By setting tasks.max: 1 in the Debezium connector, we ensure a single-threaded, ordered read from the Postgres WAL, preserving the sequence of events (e.g., _Created_ → _Shipped_) before they reach Spark.
+        
+*   **Deduplication & Idempotency:** \* Even with partition-level ordering, a single Spark micro-batch may contain multiple updates for the same ID.
+    
+    *   **Implementation:** I implemented a **Window-based Deduplication** in warehouse.py using row\_number() over order\_id ordered by processed\_at DESC.
+        
+    *   **Result:** This ensures that only the latest state of an order is proposed for the final UPSERT (ON CONFLICT), maintaining data integrity and satisfying PostgreSQL's transaction constraints.
 
 #### 3. Scaling to 10x Volume
 
@@ -126,13 +164,50 @@ The sink logic utilizes a **Staging Table + Atomic Upsert** pattern to overcome 
 
 For Cloud Sinks like **Snowflake**, this manual staging is replaced by the native Snowflake Spark connector, which handles distributed staging via S3/GCS and native MERGE operations automatically.
 
+### Data Capture: Log-Based CDC (Debezium)
+
+*   **Choice**: I chose Debezium for **Log-based Change Data Capture** over traditional polling.
+    
+*   **Rationale**: Unlike polling (which hits the DB with SELECT queries and misses intermediate updates), Debezium reads the **PostgreSQL Write-Ahead Log (WAL)**. This allows the pipeline to capture every single state change with sub-second latency and zero performance impact on the source database.
+    
+*   **Trade-offs**:
+    
+    *   _Complexity_: It requires higher initial configuration (WAL levels, slot management).
+        
+    *   _Operational_: If the pipeline stops for too long, the WAL can grow and consume disk space on the source DB.
+        
+
+### Delivery Semantics & Ordering (Kafka)
+
+*   **Semantics**: The pipeline implements **At-Least-Once** delivery.
+    
+*   **Ordering**: We ensure strict message ordering by using the order\_id as the **Kafka Partition Key**. This ensures that all events for a specific order (Created -> Shipped -> Delivered) are processed in the exact order they occurred.
+    
+*   **Idempotency**: To prevent duplicates from the "at-least-once" delivery, I implemented an **Idempotent Sink** in Spark using a Window-function deduplication and a PostgreSQL UPSERT (ON CONFLICT). Even if a message is processed twice, the warehouse state remains correct.
+    
+
+### Scaling Strategy: From 1x to 10x
+
+If the data volume grew by 10x today, here is how we would scale:
+
+*   **The First Bottleneck**: The **PostgreSQL Sink**. Standard JDBC writes will struggle with lock contention during the UPSERT.
+    
+*   **Horizontal Scaling**:
+    
+    1.  **Kafka**: Increase partition count from 1 to 10+.
+        
+    2.  **Spark**: Move from local\[\*\] to a cluster (e.g., EMR or Databricks) with multiple executors to process partitions in parallel.
+        
+*   **Storage Evolution**: At 10x volume, we would move from a single Postgres instance to a **Distributed Cloud Warehouse** (Snowflake/BigQuery). Our "Provider Pattern" in warehouse.py makes this transition a simple configuration change.
+
+
 ## Port & Connection Mapping
 To avoid port conflicts on the host machine, the services are mapped as follows:
 | Service | Internal Port | External (Host) Port | Description | 
 | - | - | - | - | 
 | Source DB | 5432 | 5432 | Transactional PostgreSQL (CDC Source) | 
 | Warehouse DB | 5432 | 5433 | Analytical PostgreSQL (Sink) | 
-| Kafka | 90922 | 9092 | Message Broker | 
+| Kafka | 9092 | 29092 | Message Broker | 
 
 If you use an external tool like DBeaver or TablePlus, connect to the Warehouse using port 5433.
 
@@ -220,3 +295,4 @@ make test
 *   **Database Integration**: Ensures the transformer can connect to and write/read from the PostgreSQL Warehouse.
     
 *   **End-to-End (E2E) Flow**: Simulates a real Change Data Capture event. The test produces a Debezium-formatted message into the `fullfillment.public.orders` Kafka topic and verifies that the transformer correctly processes it and saves the result to the warehouse.
+
