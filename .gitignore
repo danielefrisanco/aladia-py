@@ -21,3 +21,9 @@ warehouse_data/
 
 
 .env
+
+# Spark/Hadoop metadata
+spark-checkpoints/
+.ivy2/
+__pycache__/
+*.pyc

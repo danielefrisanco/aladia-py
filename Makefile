@@ -2,7 +2,7 @@
 
 # Run all tests inside the running container
 test:
-	docker compose exec transformer-service pytest tests/
+	docker compose exec -u root transformer-service python3 -m pytest tests/
 
 # Start the whole pipeline
 up:

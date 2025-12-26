@@ -8,14 +8,12 @@ def spark_session():
     Configured for speed on a single machine.
     """
     spark = (SparkSession.builder
-             .master("local[1]")  # Use 1 core for stable unit testing
+             .master("local[1]")
              .appName("Aladia-Unit-Tests")
-             # Optimization: reduce shuffle partitions for small data
+             # Limit memory usage to prevent Error 137
+             .config("spark.driver.memory", "512m") 
+             .config("spark.executor.memory", "512m")
              .config("spark.sql.shuffle.partitions", "1")
-             .config("spark.default.parallelism", "1")
              .getOrCreate())
-    
     yield spark
-    
-    # Teardown: Stop the session after all tests are finished
     spark.stop()

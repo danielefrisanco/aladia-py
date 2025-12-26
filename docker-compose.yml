@@ -129,6 +129,8 @@ services:
       context: .
       dockerfile: Dockerfile.transformer
     container_name: aladia-transformer
+    mem_limit: 2g
+    mem_reservation: 1g
     depends_on:
       kafka:
         condition: service_healthy
@@ -136,6 +138,7 @@ services:
         condition: service_healthy
     volumes:
       - .:/app
+      - ./spark-checkpoints:/tmp/spark-checkpoints
     environment:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
       - WAREHOUSE_DB_HOST=warehouse-db
@@ -149,6 +152,10 @@ services:
     networks:
       - aladia-network
     restart: on-failure
+    deploy:
+      resources:
+        limits:
+          memory: 2G
 
 networks:
   aladia-network:

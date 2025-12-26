@@ -1,23 +1,20 @@
-# Use the official Apache Spark image (built on Ubuntu/Debian)
 FROM apache/spark:3.5.0
-
 USER root
-
-# Install Python dependencies and PostgreSQL driver support
-# We use 'pip' which is included in the Spark image
-RUN pip install --no-cache-dir pyspark==3.5.0 psycopg2-binary
-
-# Create app directory
 WORKDIR /app
 
-# Copy all files into the container
+COPY requirements.txt .
+COPY requirements.transformer.txt .
+
+RUN python3 -m pip install --upgrade pip && \
+    python3 -m pip install --no-cache-dir -r requirements.txt -r requirements.transformer.txt
+
+# FIX: Create and permission the Spark cache directory
+RUN mkdir -p /home/spark/.ivy2/cache && \
+    chmod -R 777 /home/spark/.ivy2
+
 COPY . .
-
-# Ensure the app directory is in the python path
 ENV PYTHONPATH=/app
-
-# Spark needs to be able to write to its own work directory
 RUN chmod -R 777 /app
 
-# The command to run the transformer
+USER 185
 CMD ["python3", "pipeline/transformer.py"]
