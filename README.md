@@ -170,6 +170,11 @@ Before running the pipeline, ensure you have the following installed:
     ```bash
     make clean
     ```
+5. **Ensure Spark and Kafka stay in sync.**
+    ```bash
+    make reset
+    ```
+    
 
 This command will start the PostgreSQL database, the data simulator, Debezium, Kafka, and the Spark application will start processing the data.
 

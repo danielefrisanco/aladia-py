@@ -30,6 +30,8 @@ WAREHOUSE_PROPS = {
 }
 WAREHOUSE_STAGING_TABLE = "staging_processed_orders"
 
+
+WAREHOUSE_TYPE = os.getenv("WAREHOUSE_TYPE", "postgres")
 # Debezium JSON Schema for Kafka messages
 schema = StructType([
     StructField("payload", StructType([

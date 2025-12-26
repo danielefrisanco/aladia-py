@@ -13,6 +13,7 @@ def spark_session():
              # Limit memory usage to prevent Error 137
              .config("spark.driver.memory", "512m") 
              .config("spark.executor.memory", "512m")
+             .config("spark.default.parallelism", "1")
              .config("spark.sql.shuffle.partitions", "1")
              .getOrCreate())
     yield spark
