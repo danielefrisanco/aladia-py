@@ -9,25 +9,27 @@ def transform_order(raw_payload):
     total_raw = raw_payload.get('total_amount', '0')
     
     try:
-        # Debezium sends Decimals as Base64 encoded bytes
-        # We decode the Base64, then convert the bytes to an integer, 
-        # and finally apply the scale (which is 2 for your currency)
+        # 1. Decode Base64 string to bytes
         decoded_bytes = base64.b64decode(total_raw)
+        
+        # 2. Convert bytes to integer (Postgres Decimals are signed, big-endian)
         integer_value = int.from_bytes(decoded_bytes, byteorder='big', signed=True)
-        # Using Decimal for financial accuracy: 1234 becomes 12.34
+        
+        # 3. Apply the scale (Postgres Numeric usually has a scale of 2 for money)
         total = Decimal(integer_value) / Decimal(100)
     except Exception:
-        # Fallback if the data isn't Base64 (e.g., if configuration changes)
         try:
+            # Fallback for plain strings/numbers
             total = Decimal(str(total_raw))
         except:
             total = Decimal('0.00')
     
-    return {
+    transformed = {
         "order_id": raw_payload.get('id'),
         "customer_id": raw_payload.get('customer_id'),
         "total_amount": float(total),
         "tax_amount": float(round(total * Decimal('0.15'), 2)),
-        "status": raw_payload.get('status', 'UNKNOWN').upper(),
+        "status": str(raw_payload.get('status', 'UNKNOWN')).upper(),
         "is_high_value": total > 400
     }
+    return transformed

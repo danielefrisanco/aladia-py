@@ -1,0 +1,8 @@
+services:
+  transformer-service:
+    volumes:
+      - ./tests:/app/tests
+      - ./pipeline:/app/pipeline  # Allows live-editing without rebuild
+    environment:
+      - PYTHONPATH=/app
+      - ENV=development

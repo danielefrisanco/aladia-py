@@ -1,0 +1,21 @@
+.PHONY: test unit-test integration-test shell logs up down
+
+# Run all tests inside the running container
+test:
+	docker compose exec transformer-service pytest tests/
+
+# Start the whole pipeline
+up:
+	docker compose up -d
+
+# Stop the pipeline and clean up volumes
+down:
+	docker compose down -v
+
+# View logs for the transformer
+logs:
+	docker compose logs -f transformer-service
+
+# Get a shell inside the transformer (great for debugging)
+shell:
+	docker compose exec transformer-service /bin/bash
