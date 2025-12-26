@@ -26,7 +26,7 @@ Here's what has been implemented so far:
         *   Adds a boolean flag `is_high_value` for orders over $500.
         *   Adds a `processed_at` timestamp.
     *   **Custom Data Handling**: It decodes `base64`-encoded binary data from Debezium into a floating-point number. This demonstrates the pipeline's ability to handle custom data formats—specifically, converting Big-Endian byte sequences (often used by CDC tools for Decimal types) into usable numeric data. This is implemented via a Spark User Defined Function (UDF) with built-in error handling and byte-padding for resilience.
-*   **Data Warehouse Sink**: The sink loads the processed data into a PostgreSQL data warehouse, using an `INSERT ... ON CONFLICT` (UPSERT) strategy to handle updates.
+*   **Data Warehouse Sink**: The sink loads the processed data into a PostgreSQL data warehouse using an `INSERT ... ON CONFLICT` (UPSERT) strategy to handle updates. The module is built using a **Provider Pattern**, allowing for seamless switching to cloud-native sinks like **Snowflake** or **BigQuery** by updating the `WAREHOUSE_TYPE` configuration.
 
 ## Design Rationale
 
@@ -97,10 +97,55 @@ A critical part of the "engineering reasoning" for this challenge was optimizing
 *   **Dependency Parity**: By using a conftest.py with a shared SparkSession, the test suite mirrors these production constraints, ensuring that if it passes in CI/CD, it will pass in the resource-constrained production container.
 
 
+### Cloud Warehouse Integration
+
+While this demo uses PostgreSQL, the pipeline is architected to switch to a production cloud warehouse like **Snowflake** or **BigQuery** by simply updating the environment variables and adding the respective Spark connector.
+
+#### Example: Switching to Snowflake
+
+To migrate to Snowflake, you would update your .env as follows:
+
+```bash
+WAREHOUSE_TYPE=snowflake
+SNOWFLAKE_URL=https://xy12345.snowflakecomputing.com
+SNOWFLAKE_USER=my_service_user
+SNOWFLAKE_PASSWORD=my_secure_password
+SNOWFLAKE_WAREHOUSE=COMPUTE_WH
+SNOWFLAKE_DATABASE=ANALYTICS
+SNOWFLAKE_SCHEMA=PUBLIC
+```
+
+### Extensibility: Cloud Warehouse Readiness
+
+The sink logic utilizes a **Staging Table + Atomic Upsert** pattern to overcome JDBC limitations in PostgreSQL:
+
+1.  **Bulk Load**: Spark performs a high-speed JDBC write to a temporary staging table (staging\_processed\_orders).
+    
+2.  **Atomic Merge**: A native ON CONFLICT (UPSERT) is executed to move data from staging to production.
+    
+
+For Cloud Sinks like **Snowflake**, this manual staging is replaced by the native Snowflake Spark connector, which handles distributed staging via S3/GCS and native MERGE operations automatically.
+
+## Port & Connection Mapping
+To avoid port conflicts on the host machine, the services are mapped as follows:
+| Service | Internal Port | External (Host) Port | Description | 
+| - | - | - | - | 
+| Source DB | 5432 | 5432 | Transactional PostgreSQL (CDC Source) | 
+| Warehouse DB | 5432 | 5433 | Analytical PostgreSQL (Sink) | 
+| Kafka | 90922 | 9092 | Message Broker | 
+
+If you use an external tool like DBeaver or TablePlus, connect to the Warehouse using port 5433.
+
 ## How to Run
 
-To run the existing components, you need to have Docker and Docker Compose installed.
+### Prerequisites
+ 
+Before running the pipeline, ensure you have the following installed:
+*   **Docker**: Version 20.10+
+*   **Docker Compose**: Version 2.0+
+*   **Make**: (Optional) For using the provided shortcuts.
 
+### Run
 1.  **Build and run the containers:**
     ```bash
     docker-compose up --build
@@ -127,6 +172,8 @@ To run the existing components, you need to have Docker and Docker Compose insta
     ```
 
 This command will start the PostgreSQL database, the data simulator, Debezium, Kafka, and the Spark application will start processing the data.
+
+To perform a clean reset of the pipeline (including Kafka offsets and Database state), run make clean (if implemented) or docker-compose down -v.
 
 ## Check data
 After starting you can check the processed data
@@ -168,5 +215,3 @@ make test
 *   **Database Integration**: Ensures the transformer can connect to and write/read from the PostgreSQL Warehouse.
     
 *   **End-to-End (E2E) Flow**: Simulates a real Change Data Capture event. The test produces a Debezium-formatted message into the `fullfillment.public.orders` Kafka topic and verifies that the transformer correctly processes it and saves the result to the warehouse.
-
-## TODO
