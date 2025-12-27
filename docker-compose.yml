@@ -139,6 +139,7 @@ services:
     volumes:
       - .:/app
       - ./spark-checkpoints:/tmp/spark-checkpoints
+      - ./dlq_output:/app/dlq_output
     environment:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
       - WAREHOUSE_DB_HOST=warehouse-db

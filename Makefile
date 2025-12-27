@@ -23,8 +23,10 @@ shell:
 clean:
 	docker compose exec -u root transformer-service find . -type d -name "__pycache__" -exec rm -rf {} + || true
 	sudo rm -rf ./spark-checkpoints/{*,.*}
+	sudo rm -rf ./dlq_output/{*,.*}
 demo:
 	docker exec -it aladia-transformer python3 demo_queries.py
 reset:
 	docker compose down -v
 	sudo rm -rf ./spark-checkpoints/{*,.*}
+	sudo rm -rf ./dlq_output/{*,.*}

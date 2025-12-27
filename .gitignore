@@ -27,3 +27,6 @@ spark-checkpoints/
 .ivy2/
 __pycache__/
 *.pyc
+# Spark Outputs
+dlq_output/
+spark-checkpoints/

@@ -17,6 +17,9 @@ SPARK_PACKAGES_STR = ",".join(SPARK_PACKAGES)
 # 2. Database & Kafka Settings
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 KAFKA_TOPIC = "fullfillment.public.orders"
+# Dead-Letter Queue (DLQ) for data loss prevention
+DLQ_PATH = "/app/dlq_output"
+CHECKPOINT_BASE_PATH = "/tmp/spark-checkpoints"
 # Internal Docker connection for Spark
 WAREHOUSE_HOST = os.getenv('WAREHOUSE_DB_HOST', 'warehouse-db')
 WAREHOUSE_PORT = os.getenv('WAREHOUSE_DB_PORT_INTERNAL', '5432')

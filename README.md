@@ -47,7 +47,8 @@ graph LR
 
     subgraph Processing_Layer
         C -- Streaming --> D[PySpark Transformer]
-        D -- UDF --> E[Binary Decoding]
+        D -- Valid --> E[Warehouse Sink]
+        D -- Invalid --> DLQ[Dead-Letter Queue]
     end
 
 
@@ -125,14 +126,47 @@ If the data volume grew by 10x today, here is how we would scale:
     2.  **Distributed State**: Move Spark checkpoints from the local filesystem to a high-availability store like **Amazon S3** or **HDFS** to ensure fault tolerance across a multi-node cluster.
     3.  **Warehouse Migration**: Transition from a single-instance PostgreSQL sink to a distributed cloud warehouse like **Snowflake** or **BigQuery**. Our "Provider Pattern" in `warehouse.py` makes this architectural shift a simple configuration change, utilizing native connectors for optimized bulk-loading.
 
-### Resilience and Fault Tolerance: Spark Checkpointing
+### Resilience and Fault Tolerance
 
-To ensure the pipeline is production-grade, I implemented **Spark Checkpointing**. This mechanism persists the state of the streaming query and the Kafka offsets to a reliable storage location (in this case, a persistent volume mount).
+To ensure the pipeline is production-grade, I implemented a multi-layered resilience strategy:
 
-*   **Fault Recovery**: If the transformer service crashes or is restarted, it resumes exactly where it left off by reading the metadata from the checkpoint directory.
+*   **Spark Checkpointing**: The system persists the state of the streaming query and Kafka offsets to a reliable storage location (./spark-checkpoints). This allows the transformer to resume exactly where it left off after a crash or restart.
     
 *   **Exactly-Once Semantics**: By combining Kafka offsets in the checkpoint with an **idempotent UPSERT** strategy in the PostgreSQL sink, the pipeline maintains data integrity and avoids duplication even during system failures.
     
+*   **Dead-Letter Queue (DLQ) & Fault Isolation**:The pipeline is designed with a **Side-Output pattern**. If a message is received that does not conform to the expected schema (e.g., malformed JSON or "poison pills"), it is not silently dropped. Instead, it is routed to a dedicated DLQ. This prevents a single bad record from stalling the entire streaming process while ensuring data is captured for manual recovery.
+    
+
+### How to Inspect the Dead-Letter Queue (DLQ)
+
+If the pipeline encounters data it cannot parse, it will quarantine the raw payload in the dlq_output directory.
+
+**1. Check for quarantined records:**
+
+```bash
+ls -la ./dlq_output   
+```
+
+**2. View the malformed data:**
+
+```bash
+# This will show the raw JSON strings that failed validation
+cat ./dlq_output/*.json
+```
+
+**3. Reset the DLQ:**
+To clear the quarantine zone for a fresh run, use the provided shortcut:
+
+```bash
+   make clean
+```
+**4. See it working**
+To see how it works we can send manually a malformed JSON
+```bash
+docker exec -i kafka kafka-console-producer --bootstrap-server localhost:9092 --topic fullfillment.public.orders << EOF
+{"this_is": "corrupt_data"}
+EOF
+```
 
 ### Resource Engineering: Docker Environment Tuning
 
@@ -173,6 +207,68 @@ The sink logic utilizes a **Staging Table + Atomic Upsert** pattern to overcome 
     
 
 For Cloud Sinks like **Snowflake**, this manual staging is replaced by the native Snowflake Spark connector, which handles distributed staging via S3/GCS and native MERGE operations automatically.
+
+## Operational & Design Decisions
+------------------------------
+
+### 1\. Handling Offset Mismatches (failOnDataLoss)
+
+In this development environment, I have set .option("failOnDataLoss", "false") within the Spark Kafka source.
+
+*   **The Context:** Because the Kafka brokers in this Docker Compose setup are ephemeral, the topic offsets reset to zero whenever the cluster is fully wiped. However, Spark checkpoints are persisted on the host machine to demonstrate recovery.
+    
+*   **Production Implementation:** In a production environment using a persistent cluster (e.g., Confluent Cloud, Amazon MSK), this would be set to true. This ensures strict data lineage and forces the system to alert engineers if data is missing from Kafka before it has been processed, rather than silently skipping it.
+    
+
+### 2\. Dead-Letter Queue (DLQ) vs. Silent Dropping
+
+Standard ETL pipelines often filter out bad data, making it "invisible" to downstream consumers. This project implements a **quarantine strategy**:
+
+*   **Validation:** Messages that do not conform to the expected Debezium JSON schema are captured.
+    
+*   **Isolation:** These "poison pills" are diverted to a separate stream and written to `./dlq_output`.
+    
+*   **Benefit:** This allows the main pipeline to maintain high throughput without crashing, while providing data engineers with the raw payloads needed to debug upstream producer issues.
+
+
+## Future Improvements & Scalability
+---------------------------------
+
+While the current pipeline provides a robust solution, the following steps would make it a resilient, fully production-grade data platform.
+
+### 1\. Schema Evolution Strategy (Phase 2)
+
+Currently, the pipeline uses a static schema defined in config.py. To handle "Schema Drift" (where the source table changes without notice), I would implement a **Contract-Based Architecture**:
+
+*   **Technology:** Integrate **Confluent Schema Registry** and switch serialization from JSON to **Avro**.
+    
+*   **Graceful Evolution:** Configure the Registry for **Backward Compatibility**. This allows the Spark job to dynamically fetch new schema versions, ensuring that adding a new column to the source database doesn't crash the downstream transformer.
+    
+*   **Why this approach:** It moves the pipeline from "fixed code" to a "dynamic contract," reducing maintenance overhead as the data ecosystem grows.
+    
+
+### 2\. Enhanced Observability & Real-Time Monitoring
+
+While the current logs provide visibility into the DLQ and batch success, true production environments require **Metric-Driven Observability**:
+
+*   **Implementation:** Use the **Spark Prometheus Servlet** to export internal metrics and a custom listener for the DLQ.
+    
+*   **Dashboarding:** Deploy **Prometheus & Grafana** via Docker Compose to track:
+    
+    *   **Consumer Lag:** How far behind Kafka the Spark job is.
+        
+    *   **DLQ Rate:** A sudden spike in quarantined records would trigger an automated alert.
+        
+    *   **Batch Duration:** Monitoring the "Micro-batch" latency to ensure we are meeting real-time SLAs.
+        
+
+### 3\. Scaling to 10x (Distributed Sinks)
+
+As data volume grows, a single PostgreSQL instance will eventually hit I/O limits.
+
+*   **The Move:** Transition the warehouse.py sink to a distributed solution like **Snowflake or BigQuery**.
+    
+*   **Partitioning:** Implement partitioning in Kafka (by customer\_id) and in the destination (by created\_at) to ensure parallel processing remains efficient at scale.
 
 ## Port & Connection Mapping
 To avoid port conflicts on the host machine, the services are mapped as follows:
