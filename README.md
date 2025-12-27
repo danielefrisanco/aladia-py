@@ -12,7 +12,7 @@ This setup is designed to be modular, scalable, and resilient, allowing for real
 
 ## Current Status
 
-Here's what has been implemented so far:
+Here's what has been implemented so far for local setup:
 
 *   **Source Database**: A PostgreSQL database is used as the data source. The schema for an `orders` table is defined in `init-db/schema.sql`.
 *   **Data Simulator**: A Python script (`simulator.py`) generates continuous, random order data (new orders and status updates) to simulate a live transactional system.
@@ -68,52 +68,62 @@ The coding challenge required the use of a distributed data-processing framework
 *   **Resilience**: Spark Streaming provides fault tolerance. The `foreachBatch` writer combined with a transactional sink (like the PostgreSQL UPSERT) helps ensure data is processed reliably. Error handling within transformations (e.g., the base64 decoding) prevents malformed data from crashing the entire pipeline.
 
 By utilizing foreachBatch, we decouple the transformation logic from the sink implementation, allowing us to implement idempotent 'Upsert' logic in standard Python while maintaining Spark's distributed processing and checkpointed fault tolerance.
-### Data Warehousing: UPSERT Strategy
-
-The data is loaded into the warehouse using an `INSERT ... ON CONFLICT` statement. This "UPSERT" (update or insert) approach is idempotent and handles both new records and updates to existing records gracefully. This is ideal for a CDC pipeline where both insert and update events are common.
-
 **Warehouse Choice**: I utilized PostgreSQL as the sink for this local demonstration to ensure the reviewer can run the entire stack via Docker without requiring cloud credentials. However, because the pipeline is built on Apache Spark, switching to a production warehouse like Snowflake or BigQuery simply requires changing the writer logic to use the respective connector (e.g., `spark-snowflake` or `spark-bigquery`) without rewriting the core transformation logic.
 
 
-#### 1. CDC Approach: Debezium + Postgres
+#### 1. Data Capture: Log-Based CDC (Debezium)
 
-*   **Choice:** Debezium.
+*   **Choice**: I selected **Debezium** for Log-based Change Data Capture (CDC).
     
-*   **Justification:** It provides **log-based CDC** by reading the Postgres WAL (Write Ahead Log). This is the industry-standard approach as it captures every state change (including hard deletes) with minimal overhead on the source database and near-zero latency.
+*   **Rationale & Justification**:
     
-*   **Trade-offs:** \* _Latency:_ Extremely low (near real-time).
-    
-    *   _Consistency:_ High, as it captures the exact state of the DB without requiring "updated\_at" columns.
+    *   **WAL Integration**: Unlike traditional polling—which hits the database with SELECT queries and risks missing intermediate updates between intervals—Debezium reads the **PostgreSQL Write-Ahead Log (WAL)**.
         
-    *   _Complexity:_ Higher than polling, but avoids the performance hit of hitting the database with "SELECT" queries every second.
+    *   **Accuracy**: This allows the pipeline to capture every single state change (including DELETE operations) with sub-second latency and near-zero performance overhead on the source transactional system.
         
+    *   **Consistency**: It eliminates the need for "shadow columns" like updated_at or is_deleted in the source schema.
+        
+*   **Trade-offs & Operational Considerations**:
+    
+    *   **Latency vs. Complexity**: While it provides extremely low latency, it requires a more complex initial configuration (e.g., setting wal_level=logical and managing replication slots).
+        
+    *   **Storage Risk**: If the downstream pipeline stops for an extended period, the WAL can grow significantly on the source database. This is a critical operational trade-off that requires active monitoring of replication slot lag in a production environment.
 
-#### 2. Message Queue: Kafka
 
-*   **Semantics:** The pipeline ensures **At-least-once** delivery.
+
+#### 2. Message Queue: Kafka (Delivery & Ordering)
+
+*   **Delivery Semantics**: The pipeline implements **At-Least-Once** delivery. To handle potential duplicates arising from this, I implemented an **Idempotent Sink** in the warehouse layer.
     
-*   **Ordering & Partitioning:**
+*   **Message Ordering**:
     
-    *   **Mechanism:** I relied on Debezium's default behavior of mapping the PostgreSQL **Primary Key (id)** to the **Kafka Message Key**.
+    *   **Mechanism**: I relied on Debezium's default behavior of mapping the PostgreSQL **Primary Key (id)** to the **Kafka Message Key**.
         
-    *   **Guarantee:** Because the Kafka default partitioner hashes the message key, all events for a specific order\_id are guaranteed to land in the same Kafka partition.
+    *   **Guarantee**: Because Kafka’s default partitioner hashes the message key, all events for a specific order\_id (e.g., _Created_ → _Shipped_ → _Delivered_) are guaranteed to land in the same partition and be processed in their original sequence.
         
-    *   **Concurrency Control:** By setting tasks.max: 1 in the Debezium connector, we ensure a single-threaded, ordered read from the Postgres WAL, preserving the sequence of events (e.g., _Created_ → _Shipped_) before they reach Spark.
+    *   **Concurrency Control**: By setting tasks.max: 1 in the Debezium connector, we ensure a single-threaded, ordered read from the Postgres Write-Ahead Log (WAL), preserving event integrity before it reaches Spark.
         
-*   **Deduplication & Idempotency:** \* Even with partition-level ordering, a single Spark micro-batch may contain multiple updates for the same ID.
+*   **Deduplication & Idempotency**:
     
-    *   **Implementation:** I implemented a **Window-based Deduplication** in warehouse.py using row\_number() over order\_id ordered by processed\_at DESC.
+    *   **Challenge**: Even with partition-level ordering, a single Spark micro-batch may contain multiple updates for the same ID (e.g., an order created and updated within the same 5-second trigger interval).
         
-    *   **Result:** This ensures that only the latest state of an order is proposed for the final UPSERT (ON CONFLICT), maintaining data integrity and satisfying PostgreSQL's transaction constraints.
+    *   **Implementation**: I implemented **Window-based Deduplication** in warehouse.py using row\_number() over order\_id ordered by processed\_at DESC.
+        
+    *   **Result**: This ensures that only the latest state of an order is used for the final **UPSERT** (ON CONFLICT), maintaining data integrity and preventing "out-of-order" overwrites in the warehouse.
+
 
 #### 3. Scaling to 10x Volume
 
-*   **What breaks first?** The Spark **Driver memory** and the **Postgres Sink** (connection limits).
+If the data volume grew by 10x today, here is how we would scale:
+
+*   **The Primary Bottleneck**: 
+    1. **Database Contention**: The PostgreSQL Sink will face lock contention during high-frequency `UPSERT` operations.
+    2. **Resource Exhaustion**: The Spark Driver memory will become a bottleneck as it manages more metadata for larger micro-batches.
     
-*   **Solution:** \* Increase Kafka partitions to allow more Spark Executors to work in parallel.
-    
-    *   Transition the Sink from a single Postgres instance to a distributed warehouse like **Snowflake** or **BigQuery** that handles concurrent writes better.
-*   **Storage Bottleneck**: At 10x volume, the checkpoint storage (currently local disk) should be moved to a high-availability distributed store like S3 or HDFS to ensure that any node in a cluster can recover the state.
+*   **Future Scaling Strategy**:
+    1.  **Parallelism**: Increase Kafka partition count to 10+ and move Spark from `local[*]` to a **distributed cluster** (e.g., EMR, Databricks). This allows multiple executors to process data in parallel.
+    2.  **Distributed State**: Move Spark checkpoints from the local filesystem to a high-availability store like **Amazon S3** or **HDFS** to ensure fault tolerance across a multi-node cluster.
+    3.  **Warehouse Migration**: Transition from a single-instance PostgreSQL sink to a distributed cloud warehouse like **Snowflake** or **BigQuery**. Our "Provider Pattern" in `warehouse.py` makes this architectural shift a simple configuration change, utilizing native connectors for optimized bulk-loading.
 
 ### Resilience and Fault Tolerance: Spark Checkpointing
 
@@ -163,43 +173,6 @@ The sink logic utilizes a **Staging Table + Atomic Upsert** pattern to overcome 
     
 
 For Cloud Sinks like **Snowflake**, this manual staging is replaced by the native Snowflake Spark connector, which handles distributed staging via S3/GCS and native MERGE operations automatically.
-
-### Data Capture: Log-Based CDC (Debezium)
-
-*   **Choice**: I chose Debezium for **Log-based Change Data Capture** over traditional polling.
-    
-*   **Rationale**: Unlike polling (which hits the DB with SELECT queries and misses intermediate updates), Debezium reads the **PostgreSQL Write-Ahead Log (WAL)**. This allows the pipeline to capture every single state change with sub-second latency and zero performance impact on the source database.
-    
-*   **Trade-offs**:
-    
-    *   _Complexity_: It requires higher initial configuration (WAL levels, slot management).
-        
-    *   _Operational_: If the pipeline stops for too long, the WAL can grow and consume disk space on the source DB.
-        
-
-### Delivery Semantics & Ordering (Kafka)
-
-*   **Semantics**: The pipeline implements **At-Least-Once** delivery.
-    
-*   **Ordering**: We ensure strict message ordering by using the order\_id as the **Kafka Partition Key**. This ensures that all events for a specific order (Created -> Shipped -> Delivered) are processed in the exact order they occurred.
-    
-*   **Idempotency**: To prevent duplicates from the "at-least-once" delivery, I implemented an **Idempotent Sink** in Spark using a Window-function deduplication and a PostgreSQL UPSERT (ON CONFLICT). Even if a message is processed twice, the warehouse state remains correct.
-    
-
-### Scaling Strategy: From 1x to 10x
-
-If the data volume grew by 10x today, here is how we would scale:
-
-*   **The First Bottleneck**: The **PostgreSQL Sink**. Standard JDBC writes will struggle with lock contention during the UPSERT.
-    
-*   **Horizontal Scaling**:
-    
-    1.  **Kafka**: Increase partition count from 1 to 10+.
-        
-    2.  **Spark**: Move from local\[\*\] to a cluster (e.g., EMR or Databricks) with multiple executors to process partitions in parallel.
-        
-*   **Storage Evolution**: At 10x volume, we would move from a single Postgres instance to a **Distributed Cloud Warehouse** (Snowflake/BigQuery). Our "Provider Pattern" in warehouse.py makes this transition a simple configuration change.
-
 
 ## Port & Connection Mapping
 To avoid port conflicts on the host machine, the services are mapped as follows:
